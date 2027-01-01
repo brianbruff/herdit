@@ -1,0 +1,14 @@
+{
+  "name": "herdit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Mac app for Herdr: agents, worktrees and branch cleanup",
+  "type": "module",
+  "scripts": {
+    "build": "app/build.sh",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>herdr/ops</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <a class="logo" href="#/overview">herdr<span class="blue">/</span>ops</a>
+  <nav id="crumbs" class="muted" aria-label="Breadcrumb"></nav>
+  <div id="filters"></div>
+  <label class="chip search"><input id="q" type="search" placeholder="Search anything" aria-label="Search"><kbd class="mono muted">⌘K</kbd></label>
+</header>
+<div id="problem" role="alert" hidden></div>
+<div class="body">
+  <nav id="rail" aria-label="Main"></nav>
+  <main id="main"><p class="muted">Reading Herdr…</p></main>
+</div>
+<div id="toast" role="status"></div>
+<dialog id="dialog"></dialog>
+</body>
+</html>

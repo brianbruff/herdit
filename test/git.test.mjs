@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { classify, cleanupRows, deleteBranch, scanRepo, worktreeDetail } from '../git.mjs'
+import { classify, cleanupRows, dailyCommits, deleteBranch, scanRepo, worktreeDetail } from '../git.mjs'
 
 const now = 1_800_000_000
 const branch = {
@@ -94,4 +94,16 @@ test('git refuses a worktree that got dirty after the check', async () => {
   assert.match((await deleteBranch(repo, rows, row)).error, /untracked/)
   assert.ok(existsSync(path.join(dir, 'wt-race/late')))
   assert.ok(g('branch', '--list', 'race'))
+})
+
+test('daily commits count only my own work, by local day', async () => {
+  const before = Object.values(await dailyCommits(dir)).reduce((a, b) => a + b)
+  assert.equal(before, 0) // no user.email in this repo matches
+  g('config', 'user.email', 't@t')
+  const days = await dailyCommits(dir)
+  assert.equal(Object.keys(days).length, 14)
+  const mine = Number(g('rev-list', '--count', '--branches', '--no-merges'))
+  assert.ok(mine > 0)
+  assert.equal(Object.values(days).at(-1), mine)
+  assert.equal(Object.values(await dailyCommits(dir, 14, new Date(Date.now() + 20 * 86400e3))).at(-1), 0)
 })

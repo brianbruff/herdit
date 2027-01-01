@@ -2,11 +2,15 @@
 import SwiftUI
 import WebKit
 
+private let page = NSColor(red: 0.039, green: 0.051, blue: 0.082, alpha: 1)
+
 @main
 struct HerditApp: App {
     var body: some Scene {
         Window("herdit", id: "main") {
             Dashboard().frame(minWidth: 900, minHeight: 600).preferredColorScheme(.dark)
+                .toolbarBackground(Color(page), for: .windowToolbar) // one colour from the title bar down
+                .toolbarBackground(.visible, for: .windowToolbar)
         }
         .defaultSize(width: 1280, height: 800)
     }
@@ -30,7 +34,7 @@ final class Server: NSObject, WKNavigationDelegate, WKUIDelegate {
     func start() -> WKWebView {
         web.navigationDelegate = self
         web.uiDelegate = self
-        web.underPageBackgroundColor = NSColor(red: 0.04, green: 0.055, blue: 0.075, alpha: 1)
+        web.underPageBackgroundColor = page
 
         // shortcut: apps opened from the Dock do not get your shell's PATH, so look in the usual places.
         // Add a folder here if node, herdr or gh lives somewhere else.
@@ -70,9 +74,9 @@ final class Server: NSObject, WKNavigationDelegate, WKUIDelegate {
         home = nil
         let text = log.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
         web.loadHTMLString("""
-            <body style="background:#0A0E13;color:#E6EDF3;font:14px system-ui;padding:40px">
+            <body style="background:#0A0D15;color:#F4F6FA;font:14px Helvetica Neue;padding:40px">
             <h1 style="font-size:20px">herdit stopped</h1><p>It needs Node 20 or newer. Fix the problem below, then open the app again.</p>
-            <pre style="color:#FF6B6B;white-space:pre-wrap">\(text)</pre>
+            <pre style="color:#FF5A3C;white-space:pre-wrap">\(text)</pre>
             """, baseURL: nil)
     }
 

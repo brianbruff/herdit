@@ -1,4 +1,5 @@
 import { ansiToHtml, esc } from './ansi.js'
+import { bars, ring, track, trend } from './charts.js'
 import { holdTerminal, showTerminal } from './terminal.js'
 
 const $ = id => document.getElementById(id)
@@ -10,8 +11,8 @@ const STATUS = {
   blocked: { icon: '▲', color: 'amber', label: 'waiting', fill: '--amber' },
   working: { icon: '●', color: 'blue', label: 'working', fill: '--blue' },
   done: { icon: '✓', color: 'green', label: 'done', fill: '--green' },
-  idle: { icon: '○', color: 'muted', label: 'idle', fill: '--muted' },
-  unknown: { icon: '?', color: 'muted', label: 'unknown', fill: '--muted' },
+  idle: { icon: '○', color: 'muted', label: 'idle', fill: '--idle' },
+  unknown: { icon: '?', color: 'muted', label: 'unknown', fill: '--idle' },
   none: { icon: '■', color: 'muted', label: 'no agent', fill: '--none' },
 }
 const RANK = Object.keys(STATUS)
@@ -24,13 +25,13 @@ function ago(t) {
 }
 // Without an exact start we only know it has been at least this long.
 const waited = p => p.since ? (ago(p.since) + (p.exact ? '' : '+')).replace('now+', 'now') : '—'
-const badge = (s, text = STATUS[s].label) => `<span class="${STATUS[s].color}">${STATUS[s].icon} ${esc(text)}</span>`
+const badge = (s, text = STATUS[s].label) => `<span class="pill ${STATUS[s].color}">${esc(text)}</span>`
 const button = (act, label, data = {}, cls = '') => `<button type="button" class="chip ${cls}" data-act="${act}" ${
   Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}>${label}</button>`
 
 // ---- Data ----
 
-let state, cleanup, detail
+let state, cleanup, detail, activity = {}
 const selected = new Map() // "root\nbranch" -> row
 const toggled = new Map() // project root -> open or closed by hand
 
@@ -55,6 +56,13 @@ const link = (view, f = {}) => {
 const TITLES = {
   overview: 'Overview', projects: 'Projects & worktrees', agents: 'Agents', waiting: 'Waiting queue',
   cleanup: 'Branch cleanup', worktree: 'Worktree',
+}
+const ICONS = {
+  overview: '<path d="M4 20v-7M12 20V4M20 20v-10"/>',
+  projects: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-12 2-12 7"/>',
+  agents: '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M7 9l3 3-3 3M13 15h4"/>',
+  waiting: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  cleanup: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
 }
 
 let problem = {}
@@ -93,7 +101,7 @@ async function poll() {
   setTimeout(poll, 3000)
 }
 async function pollCleanup() {
-  if (!document.hidden || !cleanup) { await loadCleanup(); render() }
+  if (!document.hidden || !cleanup) { await Promise.all([loadCleanup(), load('activity', 'activity', d => { activity = d })]); render() }
   setTimeout(pollCleanup, 60_000)
 }
 
@@ -134,16 +142,39 @@ const VIEW_FILTERS = {
 
 // ---- Views ----
 
-function agentRow(p) {
+// With "longest", a bar shows this wait next to the longest one.
+function agentRow(p, longest) {
   const s = STATUS[p.status]
   const name = `<div class="name cut">${esc(agentName(p))}</div>`
   return `<div class="row">
-    <div class="${s.color}" title="${s.label}">${s.icon}</div>
+    <div class="icon ${s.color}" title="${s.label}">${s.icon}</div>
     <div class="cut">${p.path ? `<a href="${esc(link('worktree', { path: p.path }))}">${name}</a>` : name}
       <div class="muted small cut" title="${esc(p.note)}">${esc(p.agent)} · ${s.label}${p.note ? `: ${esc(p.note)}` : ''}</div></div>
-    <div class="mono muted">${waited(p)}</div>
-    ${p.status === 'blocked' ? button('reply', 'Reply', { pane: p.id }, 'amber') : button('focus', 'Open pane', { pane: p.id })}
+    <div class="muted small">${waited(p)}</div>
+    ${p.status === 'blocked' ? button('reply', 'Reply', { pane: p.id }, 'primary') : button('focus', 'Open pane', { pane: p.id })}
+    ${longest ? track([[Math.max(1, Math.round((now() - p.since) / longest * 100)), s.fill]], 100) : ''}
   </div>`
+}
+const head = (title, sub, extra = '') => `<div class="head"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div>${extra}</div>`
+const empty = text => `<div class="empty">${text}</div>`
+const more = (n, href) => n > TOP ? `<a class="more" href="${esc(href)}">View all ${n}</a>` : ''
+const TOP = 6 // rows shown per panel on the overview
+
+function funnel(rows) {
+  const merged = rows.filter(r => r.merged)
+  const step = (label, n, color = '--blue') => ({ label, value: n, parts: [[n, color]] })
+  return bars([step('All branches', rows.length), step('Merged', merged.length), step('Merged, no worktree', merged.filter(r => !r.liveWorktree).length),
+    step('Safe to delete', rows.filter(r => r.bucket === 'safe').length, '--green')])
+}
+
+// The line under each page title.
+const SUBTITLE = {
+  overview: () => `${plural(state.projects.length, 'project')}, ${plural(allTrees().length, 'worktree')}, ${plural(agents().length, 'agent')}`,
+  projects: () => 'Every git repo with an open Herdr pane',
+  agents: f => `${agents().filter(p => keepAgent(p, f)).length} of ${agents().length} shown`,
+  waiting: () => 'Agents stuck until you answer, longest wait first',
+  cleanup: () => 'Local branches only. Nothing is deleted until you confirm.',
+  worktree: () => '',
 }
 const bySince = (a, b) => (a.since ?? 0) - (b.since ?? 0)
 const queue = list => list.sort((a, b) => {
@@ -157,32 +188,46 @@ const views = {
     const trees = allTrees().filter(t => keepTree(t, f))
     const count = s => list.filter(p => p.status === s).length
     const oldest = list.find(p => p.status === 'blocked')
-    const safe = cleanup?.filter(r => r.bucket === 'safe' && (!f.project || r.root === f.project)).length
-    const card = (label, n, color, note, href) => `<a class="card pad" href="${esc(href)}" ${color === 'amber' && n ? 'style="border-color:var(--amber)"' : ''}>
-      <div class="lbl">${label}</div><div class="mono big ${color}">${n}</div><div class="muted small">${note}</div></a>`
-    const needs = list.filter(p => !['idle', 'unknown'].includes(p.status))
+    const branches = cleanup?.filter(r => !f.project || r.root === f.project)
+    const safe = branches?.filter(r => r.bucket === 'safe').length
+    const card = (label, n, total, fill, color, note, whole, href) => `<a class="card kpi" href="${esc(href)}">
+      <div class="lbl">${label}</div>${ring(n ?? 0, total, fill)}<div><div class="big">${n ?? '…'}</div>
+      ${n ? `<div class="note ${color}">${note}</div>` : ''}<div class="muted small">of ${whole}</div></div></a>`
+    const kpi = (label, s, note, href) => card(label, count(s), list.length, STATUS[s].fill, STATUS[s].color, note, plural(list.length, 'agent'), href)
     const projects = state.projects.map(p => ({ ...p, trees: trees.filter(t => t.root === p.root) })).filter(p => p.trees.length)
-    return `<div class="title"><h1>Overview</h1><span class="muted">${plural(state.projects.length, 'project')} · ${
-      plural(allTrees().length, 'worktree')} · ${plural(agents().length, 'agent')}</span></div>
-    <div class="cards">
-      ${card('▲ Waiting on me', count('blocked'), 'amber', oldest ? `oldest ${waited(oldest)}` : 'nobody is stuck', link('waiting', { project: f.project }))}
-      ${card('● Working', count('working'), 'blue', 'agents running', link('agents', { ...f, status: 'working' }))}
-      ${card('✓ Done, unseen', count('done'), 'green', 'finished since you looked', link('agents', { ...f, status: 'done' }))}
-      ${card('○ Idle', count('idle'), 'muted', 'ready for work', link('agents', { ...f, status: 'idle' }))}
-      ${card('Safe to delete', safe ?? '…', '', 'merged, no worktree', link('cleanup', { project: f.project }))}
+      .sort((a, b) => b.trees.length - a.trees.length)
+    const dirty = trees.filter(t => t.dirty).sort((a, b) => b.dirty - a.dirty)
+    const days = {}
+    for (const [root, counts] of Object.entries(activity)) {
+      if (!f.project || root === f.project) for (const [day, n] of Object.entries(counts)) days[day] = (days[day] ?? 0) + n
+    }
+    const commits = Object.values(days).reduce((a, b) => a + b, 0)
+    return `<div class="cards">
+      ${kpi('Waiting on me', 'blocked', oldest && `for ${waited(oldest)}`, link('waiting', { project: f.project }))}
+      ${kpi('Working', 'working', 'running', link('agents', { ...f, status: 'working' }))}
+      ${kpi('Done', 'done', 'not seen', link('agents', { ...f, status: 'done' }))}
+      ${kpi('Idle', 'idle', 'free', link('agents', { ...f, status: 'idle' }))}
+      ${card('Safe to delete', safe, branches?.length, '--orange', '', 'merged', branches?.length ?? '…', link('cleanup', { project: f.project }))}
     </div>
-    <div class="two">
-      <section class="card"><div class="head"><h2>Needs you</h2><span class="muted small right">oldest wait first</span></div>
-        ${needs.map(agentRow).join('') || '<div class="row"><span></span><span class="muted">Nothing needs you right now.</span></div>'}</section>
-      <section class="card pad"><div class="title" style="margin-bottom:14px"><h2>Worktrees by project</h2></div>
-        ${projects.map(p => {
-          const parts = RANK.map(s => [s, p.trees.filter(t => t.status === s).length]).filter(([, n]) => n)
-          const text = parts.map(([s, n]) => `${n} ${STATUS[s].label}`).join(', ')
-          return `<a href="${esc(link('projects', { project: p.root }))}"><div style="display:flex" class="small"><span class="name">${esc(p.name)}</span>
-            <span class="mono muted right">${p.trees.length}</span></div>
-            <div class="bar" role="img" aria-label="${text}" title="${text}">${parts.map(([s, n]) => `<div style="flex:${n};background:var(${STATUS[s].fill})"></div>`).join('')}</div></a>`
-        }).join('') || '<p class="muted">No worktrees match.</p>'}
-        <div class="legend">${['blocked', 'working', 'done', 'idle', 'none'].map(s => badge(s)).join('')}</div></section>
+    <div class="two fill">
+      <section class="card chart">${head('Agents', 'The ones that need you come first')}
+        <div class="scroll list" data-scroll style="min-height:${Math.min(list.length, TOP) * 57}px">${list.map(p => agentRow(p)).join('') || empty('No agents match.')}</div></section>
+      <section class="card chart">${head('Your commits', `${commits} on this Mac in the last 14 days`)}
+        ${Object.keys(days).length ? trend(Object.entries(days), 'commit') : empty('Reading commits…')}</section>
+    </div>
+    <div class="three">
+      <section class="card chart">${head('Worktrees by project', 'Split by what their agents are doing', more(projects.length, link('projects', f)))}
+        <div class="meters">${bars(projects.slice(0, TOP).map(p => {
+          const parts = RANK.map(s => [p.trees.filter(t => t.status === s).length, STATUS[s].fill, STATUS[s].label]).filter(([n]) => n)
+          return { label: p.name, value: p.trees.length, parts, title: parts.map(([n, , label]) => `${n} ${label}`).join(', '), href: link('projects', { project: p.root }) }
+        })) || '<span class="muted">No worktrees match.</span>'}</div>
+        <div class="legend">${['blocked', 'working', 'done', 'idle', 'none'].map(s => `<span class="dot" style="color:var(${STATUS[s].fill})"><span>${STATUS[s].label}</span></span>`).join('')}</div></section>
+      <section class="card chart">${head('Uncommitted files', 'Most unsaved work first', more(dirty.length, link('projects', { ...f, branch: 'dirty' })))}
+        <div class="meters">${bars(dirty.slice(0, TOP).map(t => ({
+          label: `${t.project} · ${t.branch ?? 'detached'}`, value: t.dirty, parts: [[t.dirty, '--orange']], title: t.path, href: link('worktree', { path: t.path }),
+        }))) || '<span class="muted">Everything is committed.</span>'}</div></section>
+      <section class="card chart">${head('Branch cleanup', 'How many branches pass each check', `<a class="more" href="${esc(link('cleanup', { project: f.project }))}">Review</a>`)}
+        <div class="meters">${branches ? funnel(branches) : '<span class="muted">Reading branches…</span>'}</div></section>
     </div>`
   },
 
@@ -196,65 +241,60 @@ const views = {
       const counts = RANK.filter(s => s !== 'none').map(s => [s, trees.filter(t => t.status === s).length]).filter(([, n]) => n)
       return `<div class="tr project">
         <button type="button" class="twist" data-act="toggle" data-root="${esc(p.root)}" aria-expanded="${open}"><span class="muted">${open ? '▾' : '▸'}</span>
-          <strong>${esc(p.name)}</strong> <span class="mono muted">· ${plural(trees.length, 'worktree')}</span></button>
-        <div class="mono muted">${esc(p.base)}</div><div class="muted">—</div>
-        <div>${p.error ? `<span class="red" title="${esc(p.error)}">git error: ${esc(p.error)}</span>` : counts.map(([s, n]) => badge(s, `${n} ${STATUS[s].label}`)).join(' ') || '<span class="muted">—</span>'}</div>
-        <div class="mono muted">${ago(Math.max(0, ...trees.map(t => t.committed || 0)))}</div></div>
+          <strong>${esc(p.name)}</strong> <span class="muted">${trees.length}</span></button>
+        <div class="mono muted">${esc(p.base)}</div><div></div>
+        <div>${trees.reduce((sum, t) => sum + (t.dirty || 0), 0) || ''}</div>
+        <div>${p.error ? `<span class="red" title="${esc(p.error)}">git error: ${esc(p.error)}</span>` : counts.map(([s, n]) => badge(s, `${n} ${STATUS[s].label}`)).join(' ')}</div>
+        <div class="muted">${ago(Math.max(0, ...trees.map(t => t.committed || 0)))}</div></div>
       ${!open ? '' : trees.map(t => {
         const here = agents().filter(a => a.path === t.path)
         return `<a class="tr sub" href="${esc(link('worktree', { path: t.path }))}">
-          <div>${esc(t.path.split('/').pop())}${t.prunable ? ' <span class="muted">· folder gone</span>' : t.dirty ? ` <span class="muted">· ${t.dirty} uncommitted</span>` : ''}</div>
+          <div>${esc(t.path.split('/').pop())}${t.prunable ? ' <span class="red small">folder gone</span>' : ''}</div>
           <div class="mono">${esc(t.branch ?? 'detached')}</div>
-          <div>${here.map(a => `${esc(a.agent)} · ${esc(a.id)}`).join(', ') || '<span class="muted">none</span>'}</div>
-          <div>${badge(t.status)}</div><div class="mono muted">${ago(t.committed)}</div></a>`
+          <div>${here.map(a => `${esc(a.agent)} <span class="muted">${esc(a.id)}</span>`).join(', ')}</div>
+          <div>${t.dirty || ''}</div>
+          <div>${t.status === 'none' ? '' : badge(t.status)}</div><div class="muted">${ago(t.committed)}</div></a>`
       }).join('')}`
     }).join('')
-    return `<div class="title"><h1>Projects &amp; worktrees</h1><span class="muted">Every git repo with an open Herdr pane</span></div>
-      <div class="card" style="overflow:hidden"><div class="tr hd lbl"><div>Project / worktree</div><div>Branch</div><div>Agent</div><div>State</div><div>Last commit</div></div>${
+    return `<div class="card fill scroll" data-scroll><div class="tr hd lbl"><div>Project / worktree</div><div>Branch</div><div>Agent</div><div>Uncommitted</div><div>State</div><div>Last commit</div></div>${
         rows || '<div class="tr"><span class="muted">Nothing matches.</span></div>'}</div>
       <div class="muted small" style="display:flex"><span>Showing ${shown.length} of ${plural(all.length, 'worktree')}</span>${
-        filtered ? '<a class="right blue" href="#/projects">Clear filters</a>' : ''}</div>`
+        filtered ? '<a class="more" href="#/projects">Clear filters</a>' : ''}</div>`
   },
 
   agents(f) {
     const list = queue(agents().filter(p => keepAgent(p, f)))
-    return `<div class="title"><h1>Agents</h1><span class="muted">${list.length} of ${agents().length}</span></div>
-      <div class="card">${list.map(agentRow).join('') || '<div class="row"><span></span><span class="muted">No agents match.</span></div>'}</div>`
+    return `<div class="card fill scroll" data-scroll>${list.map(p => agentRow(p)).join('') || empty('No agents match.')}</div>`
   },
 
   waiting(f) {
     const list = agents().filter(p => keepAgent(p, { ...f, status: 'blocked' })).sort(bySince)
-    return `<div class="title"><h1>Waiting queue</h1><span class="muted">Agents stuck until you answer. Oldest first.</span></div>
-      <div class="card">${list.map(agentRow).join('') || '<div class="row"><span></span><span class="muted">Nobody is waiting on you.</span></div>'}</div>`
+    const longest = list.length > 1 && now() - list[0].since
+    return `<div class="card fill scroll" data-scroll>${list.map(p => agentRow(p, longest)).join('') || empty('Nobody is waiting on you.')}</div>`
   },
 
   cleanup(f) {
-    if (!cleanup) return '<h1>Branch cleanup</h1><p class="muted">Reading branches and pull requests…</p>'
+    if (!cleanup) return '<p class="muted">Reading branches and pull requests…</p>'
     const rows = cleanup.filter(r => (!f.project || r.root === f.project) && has(f.q, r.branch, projectName(r.root), r.reason))
-    const merged = rows.filter(r => r.merged)
-    const step = (label, n, cls = '') => `<div><div class="lbl ${cls}">${label}</div><div class="mono ${cls}">${n}</div></div>`
-    const column = (bucket, icon, color, title) => {
+    const column = (bucket, color, title, sub) => {
       const list = rows.filter(r => r.bucket === bucket)
-      return `<section class="card"><div class="head"><span class="${color}">${icon}</span><h2>${title}</h2><span class="mono muted right">${list.length}</span>${
-        bucket === 'safe' && list.length ? button('all', 'Select all') : ''}</div>
-        ${list.map(r => `<label class="item"><input type="checkbox" data-act="tick" data-key="${esc(keyOf(r))}" ${
+      return `<section class="card">${head(`${title} <span class="${color}">${list.length}</span>`, sub, bucket === 'safe' && list.length ? button('all', 'Select all', {}, 'right') : '')}
+        <div class="scroll" data-scroll>${list.map(r => `<label class="item"><input type="checkbox" data-act="tick" data-key="${esc(keyOf(r))}" ${
           selected.has(keyOf(r)) ? 'checked' : ''} ${bucket === 'keep' ? 'disabled' : ''}>
-          <span><span class="mono">${esc(r.branch)}</span><br><span class="muted">${f.project ? '' : `${esc(projectName(r.root))} · `}${esc(r.reason)}</span></span></label>`).join('')}</section>`
+          <span><span class="mono">${esc(r.branch)}</span><br><span class="muted">${f.project ? '' : `${esc(projectName(r.root))} · `}${esc(r.reason)}</span></span></label>`).join('')}</div></section>`
     }
     const picks = [...selected.values()]
-    return `<div class="title"><h1>Branch cleanup</h1><span class="muted">Keep rules win over safe rules. Nothing is deleted until you confirm. Local branches only.</span></div>
-      <div class="card pad funnel">${step('All branches', rows.length)}<span class="muted">→</span>${step('Merged', merged.length)}<span class="muted">→</span>${
-        step('No worktree', merged.filter(r => !r.liveWorktree).length)}<span class="muted">→</span>${step('Safe', rows.filter(r => r.bucket === 'safe').length, 'green')}</div>
-      <div class="three">${column('safe', '✓', 'green', 'Safe')}${column('check', '▲', 'amber', 'Check first')}${column('keep', '■', 'red', 'Keep')}</div>
-      <div class="card pad actions"><span><span class="mono">${picks.length}</span> selected · ${plural(picks.filter(r => r.hasWorktree).length, 'worktree')}, ${
+    return `<div class="card meters across">${funnel(rows)}</div>
+      <div class="three fill columns">${column('safe', 'green', 'Safe', 'Merged, no worktree left')}${column('check', 'amber', 'Check first', 'Probably done, take a look')}${column('keep', 'red', 'Keep', 'In use, so it cannot be picked')}</div>
+      <div class="card pad actions"><span><strong>${picks.length} selected</strong>, ${plural(picks.filter(r => r.hasWorktree).length, 'worktree')} and ${
         picks.length === 1 ? '1 branch' : `${picks.length} branches`}</span>
         <span class="muted small">Removing a worktree with uncommitted work is refused.</span><span class="right"></span>
-        <button type="button" class="chip red" data-act="confirm-delete" ${picks.length ? '' : 'disabled'}>Preview and delete…</button></div>`
+        <button type="button" class="chip danger" data-act="confirm-delete" ${picks.length ? '' : 'disabled'}>Preview and delete…</button></div>`
   },
 
   worktree(f) {
     const t = allTrees().find(t => t.path === f.path)
-    if (!t) return '<h1>Worktree not found</h1><p class="muted">It was removed, or its project has no open Herdr pane.</p>'
+    if (!t) return '<p class="muted">This worktree is gone. It was removed, or its project has no open Herdr pane.</p>'
     const base = state.projects.find(p => p.root === t.root).base
     const panes = state.panes.filter(p => p.path === t.path)
     const d = detail?.path === t.path ? detail : null
@@ -262,37 +302,40 @@ const views = {
     const target = panes.find(p => p.agent) ?? panes[0]
     const pr = d?.pr
     const checks = pr?.checks
-    return `<section class="card pad" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-        <div style="flex:1;min-width:260px"><h1 class="mono" style="font-size:18px;font-weight:500">${esc(t.branch ?? 'detached')}</h1>
-          <div class="muted mono" style="margin-top:4px;overflow-wrap:anywhere">${esc(t.path)}${base ? ` · from ${esc(base)}` : ''}</div></div>
-        <span class="chip ${STATUS[t.status].color}">${badge(t.status)}</span>
-        ${t.ahead == null ? '' : `<span class="chip">↑ ${t.ahead} ahead</span><span class="chip">↓ ${t.behind} behind</span>`}
-        ${t.prunable ? '<span class="chip red">Folder gone</span>' : t.dirty === null ? '<span class="chip red">Status unknown</span>'
-          : t.dirty ? `<span class="chip amber">${t.dirty} uncommitted</span>` : '<span class="chip green">✓ Clean</span>'}
+    const size = c => (Number(c.added) || 0) + (Number(c.removed) || 0) // git says "-" for binary files
+    const largest = Math.max(1, ...(d?.files ?? []).map(size))
+    return `<section class="card strip">
+        <div><div class="lbl">Agent</div>${badge(t.status)}</div>
+        ${t.ahead == null ? '' : `<div><div class="lbl">Ahead</div><strong>${t.ahead}</strong></div><div><div class="lbl">Behind</div><strong>${t.behind}</strong></div>`}
+        <div><div class="lbl">Uncommitted</div>${t.prunable ? '<strong class="red">folder gone</strong>' : t.dirty === null ? '<strong class="red">unknown</strong>'
+          : t.dirty ? `<strong class="amber">${plural(t.dirty, 'file')}</strong>` : '<strong class="green">clean</strong>'}</div>
+        <div class="grow"><div class="lbl">Folder</div><div class="cut" title="${esc(t.path)}">${esc(t.path)}</div></div>
       </section>
       ${target ? `<section class="card" data-terminal="${esc(target.id)}"></section>` : ''}
-      <div class="two"><div class="stack">
-        <section class="card"><div class="head"><h2>Agent &amp; panes here</h2></div>
-          ${panes.map(p => `<div class="ln"><span class="mono muted">${esc(p.id)}</span><span class="cut">${p.agent ? `${esc(p.agent)} · ${badge(p.status)}` : 'shell'}</span>
-            <span class="buttons">${p.status === 'blocked' ? button('reply', 'Reply', { pane: p.id }, 'amber') : ''}${button('focus', 'Focus', { pane: p.id })}</span></div>`).join('')
-            || '<div class="ln"><span class="muted" style="grid-column:span 3">No open panes.</span></div>'}</section>
-        <section class="card"><div class="head"><h2>Commits not in ${esc(base)}</h2><span class="mono muted">· ${t.ahead ?? d?.commits.length ?? '…'}</span></div>
+      <div class="two start"><div class="stack">
+        <section class="card">${head('Agent &amp; panes')}
+          ${panes.map(p => `<div class="ln"><span class="mono muted">${esc(p.id)}</span><span class="cut">${p.agent ? `${esc(p.agent)} ${badge(p.status)}` : 'shell'}</span>
+            <span class="buttons">${p.status === 'blocked' ? button('reply', 'Reply', { pane: p.id }, 'primary') : ''}${button('focus', 'Focus', { pane: p.id })}</span></div>`).join('')
+            || empty('No open panes.')}</section>
+        <section class="card">${head('Commits', `${t.ahead ?? d?.commits.length ?? '…'} not in ${esc(base)}`)}
           ${d ? d.commits.map(c => `<div class="ln"><span class="mono muted">${esc(c.sha)}</span><span>${esc(c.subject)}</span><span class="mono muted">${ago(c.committed)}</span></div>`).join('') : wait}</section>
-        <section class="card pad" style="display:flex;gap:24px;flex-wrap:wrap">
+        <section class="card pad pr">
           ${!d ? 'Reading…' : !pr ? '<span class="muted">No pull request</span>' : pr.unknown ? '<span class="muted">Could not ask GitHub about pull requests</span>' : `
-          <div><div class="lbl">Pull request</div><a class="name" href="${esc(pr.url)}" target="_blank" rel="noreferrer">#${pr.number} · ${esc(pr.state.toLowerCase())}${pr.isDraft ? ' · draft' : ''}</a></div>
+          <div><div class="lbl">Pull request</div><a class="name" href="${esc(pr.url)}" target="_blank" rel="noreferrer">#${pr.number} ${esc(pr.state.toLowerCase())}${pr.isDraft ? ', draft' : ''}</a></div>
           <div><div class="lbl">Review</div>${esc((pr.reviewDecision || 'none yet').toLowerCase().replaceAll('_', ' '))}</div>
-          <div><div class="lbl">CI</div>${!checks.total ? '<span class="muted">no checks</span>' : checks.failed ? `<span class="red">✕ ${checks.failed} of ${checks.total} failed</span>`
-            : checks.pending ? `<span class="blue">● ${checks.pending} of ${checks.total} running</span>` : `<span class="green">✓ ${checks.passed} of ${checks.total} passed</span>`}</div>`}</section>
+          ${checks.total ? ring(checks.passed, checks.total, checks.failed ? '--red' : checks.pending ? '--blue' : '--green', 56) : ''}
+          <div><div class="lbl">Checks</div>${!checks.total ? '<span class="muted">no checks</span>' : checks.failed ? `<span class="red">${checks.failed} of ${checks.total} failed</span>`
+            : checks.pending ? `<span class="blue">${checks.pending} of ${checks.total} running</span>` : `<span class="green">${checks.passed} of ${checks.total} passed</span>`}</div>`}</section>
       </div><div class="stack">
-        <section class="card"><div class="head"><h2>Changed files</h2><span class="mono muted">· ${d?.files.length ?? '…'}</span></div>
+        <section class="card">${head('Changed files', `${d?.files.length ?? '…'} since ${esc(base)}, lines added and removed`)}
           ${d ? d.files.slice(0, 100).map(c => `<div class="ln file"><span class="mono" style="overflow-wrap:anywhere">${esc(c.path)}</span>
-            <span class="mono">${c.untracked ? '<span class="muted">untracked</span>' : `<span class="green">+${esc(c.added)}</span> <span class="red">−${esc(c.removed)}</span>`}</span></div>`).join('')
+            <span class="mono">${c.untracked || c.added === '-' ? `<span class="muted">${c.untracked ? 'untracked' : 'binary'}</span>` : `<span class="green">+${esc(c.added)}</span> <span class="red">−${esc(c.removed)}</span>`}</span>
+            ${c.untracked || c.added === '-' ? '<span></span>' : track([[Number(c.added) || 0, '--green'], [Number(c.removed) || 0, '--red']], largest)}</div>`).join('')
             + (d.files.length > 100 ? `<div class="ln file muted">and ${d.files.length - 100} more</div>` : '') : wait}</section>
-        ${t.prunable ? '' : `<section class="card pad stack"><div class="lbl">Actions</div>
+        ${t.prunable ? '' : `<section class="card pad stack"><h2>Actions</h2>
           <div class="buttons">${target ? button('focus', 'Focus pane', { pane: target.id }) : ''}${button('tab', 'Open tab', { path: t.path })}${
             target ? button('split', 'Split pane', { pane: target.id }) : ''}${button('ask-start', 'Start agent…', { path: t.path })}</div>
-          ${target ? `<div class="buttons">${button('reply', `Send text to ${esc(target.id)}…`, { pane: target.id }, 'amber')}<span class="muted small">Shows target and text before sending</span></div>` : ''}</section>`}
+          ${target ? `<div class="buttons">${button('reply', `Send text to ${esc(target.id)}…`, { pane: target.id }, 'primary')}<span class="muted small">You see the pane before it is sent</span></div>` : ''}</section>`}
       </div></div>`
   },
 }
@@ -300,13 +343,17 @@ const views = {
 // ---- Drawing ----
 
 const drawn = {}
+let scrolled // the address the scroll places belong to
 // Only touches the page when something changed, so focus and scroll survive polling.
 function draw(id, html) {
   if (drawn[id] === html) return
   drawn[id] = html
   const box = $(id)
+  const places = scrolled === location.hash ? [...box.querySelectorAll('[data-scroll]')].map(e => e.scrollTop) : []
+  if (id === 'main') scrolled = location.hash
   const active = box.contains(document.activeElement) && !document.activeElement.closest('.terminal') && JSON.stringify({ ...document.activeElement.dataset, href: document.activeElement.getAttribute('href') })
   box.innerHTML = html
+  box.querySelectorAll('[data-scroll]').forEach((e, i) => { e.scrollTop = places[i] ?? 0 })
   if (active) {
     [...box.querySelectorAll('a,button,input,select')].find(e => JSON.stringify({ ...e.dataset, href: e.getAttribute('href') }) === active)?.focus()
   }
@@ -318,21 +365,22 @@ function render() {
   const { view, f } = route()
   const waiting = agents().filter(p => p.status === 'blocked').length
   const safe = cleanup?.filter(r => r.bucket === 'safe').length ?? '…'
-  const nav = (v, extra = '') => `<a href="#/${v}" ${v === view || (v === 'projects' && view === 'worktree') ? 'aria-current="page"' : ''}>${esc(TITLES[v])}${extra}</a>`
-  draw('rail', `${nav('overview')}${nav('projects')}${nav('agents')}${nav('waiting', `<span class="mono amber right">${waiting || ''}</span>`)}${
-    nav('cleanup', `<span class="mono muted right">${safe}</span>`)}
-    <div class="lbl">Bookmarks</div><a href="#/agents?status=needs">Needs me</a><a href="#/cleanup">Cleanup</a>
-    <footer class="muted mono">herdr ${esc(state.version)} · localhost</footer>`)
+  const nav = (v, n, color = '') => `<a href="#/${v}" ${v === view || (v === 'projects' && view === 'worktree') ? 'aria-current="page"' : ''}>
+    <svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[v]}</svg>${esc(TITLES[v])}${n ? `<span class="count ${color}">${n}</span>` : ''}</a>`
+  draw('rail', nav('overview') + nav('projects') + nav('agents') + nav('waiting', waiting, 'amber') + nav('cleanup', safe))
+  const all = agents().length, working = agents().filter(p => p.status === 'working').length
+  draw('busy', `<div class="card pad"><div class="lbl">Agents working</div><strong>${working} of ${all}</strong>${track([[working, '--orange']], all || 1)}
+    <div class="live small ${problem.state ? 'red' : 'green'}">${problem.state ? 'Herdr is not answering' : `Herdr ${esc(state.version)} connected`}</div></div>`)
   const tree = view === 'worktree' && allTrees().find(t => t.path === f.path)
-  draw('crumbs', tree ? `<a href="#/projects">Projects</a> › <a href="${esc(link('projects', { project: tree.root }))}">${esc(tree.project)}</a> › <span aria-current="page">${esc(tree.branch ?? 'detached')}</span>`
-    : `This machine › <span aria-current="page">${esc(TITLES[view])}</span>`)
+  draw('title', tree ? `<h1 class="cut">${esc(tree.branch ?? 'detached')}</h1><div class="muted small"><a href="#/projects">Projects</a> / <a href="${esc(link('projects', { project: tree.root }))}">${esc(tree.project)}</a></div>`
+    : `<h1 class="up">${esc(TITLES[view])}</h1><div class="muted small">${SUBTITLE[view](f)}</div>`)
   draw('filters', VIEW_FILTERS[view].map(name => {
     const [any, options] = FILTERS[name]
-    return `<select class="chip ${f[name] ? 'blue' : ''}" data-filter="${name}" aria-label="${name}"><option value="">${any}</option>${
+    return `<select class="chip ${f[name] ? 'on' : ''}" data-filter="${name}" aria-label="${name}"><option value="">${any}</option>${
       options().map(([v, label]) => `<option value="${esc(v)}" ${f[name] === v ? 'selected' : ''}>${any.split(':')[0]}: ${esc(label)}</option>`).join('')}</select>`
   }).join(''))
   if (document.activeElement !== $('q')) $('q').value = f.q ?? ''
-  document.title = `${waiting ? `(${waiting}) ` : ''}herdr/ops · ${TITLES[view]}`
+  document.title = `${waiting ? `(${waiting}) ` : ''}herdit · ${TITLES[view]}`
   const restore = holdTerminal()
   draw('main', views[view](f))
   const slot = $('main').querySelector('[data-terminal]')
@@ -387,10 +435,10 @@ const handlers = {
     }
     render()
   },
-  'ask-start': d => openDialog(`<h2>Start an agent</h2><p class="muted mono" style="margin:0">${esc(d.path)}</p>
+  'ask-start': d => openDialog(`<h2>Start an agent</h2><p class="muted mono">${esc(d.path)}</p>
     <label>Agent <select class="chip" name="kind">${KINDS.map(k => `<option>${k}</option>`).join('')}</select></label>
-    <p class="muted small" style="margin:0">Opens a new tab in Herdr and starts it there. This can take up to 30 seconds.</p>
-    <div class="buttons">${cancel}<button class="chip blue">Start</button></div>`,
+    <p class="muted small">Opens a new tab in Herdr and starts it there. This can take up to 30 seconds.</p>
+    <div class="buttons">${cancel}<button class="chip primary">Start</button></div>`,
   async form => { if (await act('start', { path: d.path, kind: form.get('kind') })) $('dialog').close() }),
 
   async reply(d) {
@@ -400,12 +448,12 @@ const handlers = {
     const blocked = p.status === 'blocked'
     const prompt = p.agent && !blocked
     openDialog(`<h2>Send text to ${esc(p.id)}</h2>
-      <div>${p.agent ? `${esc(p.agent)} · ${badge(p.status)}` : 'shell'} · ${esc(agentName(p))}</div>
+      <div>${p.agent ? `${esc(p.agent)} ${badge(p.status)}` : 'shell'} in ${esc(agentName(p))}</div>
       <pre class="mono term" tabindex="0" data-tail>${ansiToHtml(output)}</pre>
       <label>Text to send${prompt ? '<textarea name="text" rows="4" autofocus></textarea>' : '<input type="text" name="text" autocomplete="off" autofocus>'}</label>
       <label><input type="checkbox" name="enter" ${blocked ? '' : 'checked'}> Press Enter after the text</label>
-      ${blocked ? '<p class="muted small" style="margin:0">Menus often act on a single key, and an extra Enter could approve the next question. Tick Enter only if the prompt needs it.</p>' : ''}
-      <div class="buttons">${cancel}<button class="chip amber">Send to ${esc(p.id)}</button></div>`,
+      ${blocked ? '<p class="muted small">Menus often act on a single key, and an extra Enter could approve the next question. Tick Enter only if the prompt needs it.</p>' : ''}
+      <div class="buttons">${cancel}<button class="chip primary">Send to ${esc(p.id)}</button></div>`,
     async form => {
       if (await act('send', { pane: p.id, text: form.get('text'), enter: form.has('enter'), status: p.status })) $('dialog').close()
     })
@@ -416,10 +464,10 @@ const handlers = {
     const risky = picks.filter(r => r.bucket === 'check')
     const stale = Number(route().f.stale) || 30
     openDialog(`<h2>Delete ${picks.length === 1 ? '1 branch' : `${picks.length} branches`}?</h2>
-      ${risky.length ? `<div class="amber">▲ ${plural(risky.length, 'pick')} from “Check first”:<br>${risky.map(r => `${esc(r.branch)}: ${esc(r.reason)}`).join('<br>')}</div>` : ''}
+      ${risky.length ? `<div class="amber">${plural(risky.length, 'pick')} from “Check first”:<br>${risky.map(r => `${esc(r.branch)}: ${esc(r.reason)}`).join('<br>')}</div>` : ''}
       <div class="lbl">These commands will run</div><pre class="mono" tabindex="0">${esc(picks.flatMap(r => r.commands).join('\n'))}</pre>
-      <p class="muted small" style="margin:0">Each branch is checked again first. One that changed is skipped.</p>
-      <div class="buttons">${cancel}<button class="chip red">Delete ${picks.length}</button></div>`,
+      <p class="muted small">Each branch is checked again first. One that changed is skipped.</p>
+      <div class="buttons">${cancel}<button class="chip danger">Delete ${picks.length}</button></div>`,
     async () => {
       const r = await act('delete', { stale, items: picks.map(({ root, branch, sha }) => ({ root, branch, sha })) })
       if (!r) return

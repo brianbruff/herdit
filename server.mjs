@@ -5,7 +5,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
-import { cleanupRows, deleteBranch, git, listPrs, pullRequest, scanRepo, shortRef, worktreeDetail } from './git.mjs'
+import { cleanupRows, dailyCommits, deleteBranch, git, listPrs, pullRequest, scanRepo, shortRef, worktreeDetail } from './git.mjs'
 
 // The Mac app holds our stdin open. When it quits or crashes, stdin ends and so do we.
 if (process.env.HERDIT_APP) process.stdin.resume().on('end', () => process.exit())
@@ -57,6 +57,7 @@ const readPane = (pane_id, source, lines, format = 'text') => herdr('pane.read',
 // ---- State ----
 
 // Serves the old value while it refreshes, so polling stays fast.
+// Gives a promise the first time and a plain value after that: always await it, never chain .then or .catch.
 const cache = new Map()
 function cached(key, ttl, load) {
   let e = cache.get(key)
@@ -133,6 +134,12 @@ async function apiCleanup(stale) {
     return cleanupRows(repo, prs, usageOf(panes), stale)
   }))
   return rows.flat()
+}
+
+async function apiActivity() {
+  const { repos } = await readState()
+  return Object.fromEntries(await Promise.all(repos.map(async ({ root }) =>
+    [root, await cached(`days ${root}`, 60_000, () => dailyCommits(root).catch(() => ({})))])))
 }
 
 async function findTree(dir) {
@@ -246,7 +253,7 @@ function watchPane(res, query) {
 
 const files = {
   '/': ['index.html', 'text/html'],
-  ...Object.fromEntries(['app.js', 'ansi.js', 'keys.js', 'terminal.js', 'xterm/xterm.mjs'].map(f => [`/${f}`, [f, 'text/javascript']])),
+  ...Object.fromEntries(['app.js', 'ansi.js', 'charts.js', 'keys.js', 'terminal.js', 'xterm/xterm.mjs'].map(f => [`/${f}`, [f, 'text/javascript']])),
   ...Object.fromEntries(['style.css', 'xterm/xterm.css'].map(f => [`/${f}`, [f, 'text/css']])),
 }
 
@@ -281,6 +288,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/api/state') return send(200, await apiState())
     if (url.pathname === '/api/cleanup') return send(200, await apiCleanup(Number(url.searchParams.get('stale')) || 30))
+    if (url.pathname === '/api/activity') return send(200, await apiActivity())
     if (url.pathname === '/api/worktree') return send(200, await apiWorktree(url.searchParams.get('path')))
     if (url.pathname === '/api/terminal') return watchPane(res, url.searchParams)
     if (url.pathname === '/api/output') return send(200, { output: (await readPane(url.searchParams.get('pane'), 'recent', 40, 'ansi')).trimEnd() })

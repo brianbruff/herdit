@@ -82,6 +82,20 @@ export async function scanRepo(root) {
   return { root, base, worktrees, branches }
 }
 
+// Commits made on this machine per local day, oldest first. Going by committer leaves out GitHub's squash commits,
+// which would count the same work twice.
+export async function dailyCommits(root, days = 14, now = new Date()) {
+  const name = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const count = Object.fromEntries(Array.from({ length: days }, (_, i) =>
+    [name(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1 + i)), 0]))
+  const email = (await git(root, 'config', 'user.email').catch(() => '')).trim()
+  if (!email) return count
+  const out = await git(root, 'log', '--branches', '--no-merges', '--fixed-strings', `--committer=<${email}>`,
+    `--since=${Object.keys(count)[0]} 00:00`, '--date=format-local:%Y-%m-%d', '--format=%cd')
+  for (const day of out.split('\n')) if (day in count) count[day]++
+  return count
+}
+
 // null means GitHub could not be asked (no remote, gh missing, offline).
 // shortcut: only the newest 300 PRs, raise it if old squash merges show up as "check first".
 export const listPrs = root => gh(root, 'pr', 'list', '--state', 'all', '--limit', '300', '--json',

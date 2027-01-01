@@ -35,6 +35,7 @@ flowchart LR
 
 - **Projects** are the git repos that any open Herdr pane sits in.
 - **Wait times** start when the dashboard first sees a state, because Herdr gives no timestamps. `5 min+` means "at least 5 minutes".
+- **Your commits** counts commits whose committer is your git email, on local branches, by day. Commits made on GitHub, such as squash merges, are left out.
 - **The server** starts with the app on a random port and stops when you quit.
 
 ## Live terminal

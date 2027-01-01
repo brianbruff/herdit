@@ -37,6 +37,12 @@ flowchart LR
 - **Wait times** start when the dashboard first sees a state, because Herdr gives no timestamps. `5 min+` means "at least 5 minutes".
 - **The server** starts with the app on a random port and stops when you quit.
 
+## Live terminal
+
+The worktree page shows a live copy of its pane. Click in it to type. Typing goes straight to the real pane, and both views stay in step. Click outside or press ⌘K to stop.
+
+It uses Herdr's read-only `observe` stream, so it never resizes your pane. It shows what is on screen now, without scrollback. The display is [xterm.js](https://xtermjs.org) 6.0.0 (MIT), kept in `public/xterm`.
+
 ## Branch cleanup rules
 
 Keep rules always win. Every branch is checked again right before it is deleted.

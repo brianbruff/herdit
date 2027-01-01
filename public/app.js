@@ -1,5 +1,7 @@
+import { ansiToHtml, esc } from './ansi.js'
+import { holdTerminal, showTerminal } from './terminal.js'
+
 const $ = id => document.getElementById(id)
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 const now = () => Date.now() / 1000
 const DAY = 86400
@@ -268,6 +270,7 @@ const views = {
         ${t.prunable ? '<span class="chip red">Folder gone</span>' : t.dirty === null ? '<span class="chip red">Status unknown</span>'
           : t.dirty ? `<span class="chip amber">${t.dirty} uncommitted</span>` : '<span class="chip green">✓ Clean</span>'}
       </section>
+      ${target ? `<section class="card" data-terminal="${esc(target.id)}"></section>` : ''}
       <div class="two"><div class="stack">
         <section class="card"><div class="head"><h2>Agent &amp; panes here</h2></div>
           ${panes.map(p => `<div class="ln"><span class="mono muted">${esc(p.id)}</span><span class="cut">${p.agent ? `${esc(p.agent)} · ${badge(p.status)}` : 'shell'}</span>
@@ -286,8 +289,6 @@ const views = {
           ${d ? d.files.slice(0, 100).map(c => `<div class="ln file"><span class="mono" style="overflow-wrap:anywhere">${esc(c.path)}</span>
             <span class="mono">${c.untracked ? '<span class="muted">untracked</span>' : `<span class="green">+${esc(c.added)}</span> <span class="red">−${esc(c.removed)}</span>`}</span></div>`).join('')
             + (d.files.length > 100 ? `<div class="ln file muted">and ${d.files.length - 100} more</div>` : '') : wait}</section>
-        ${d?.outputPane ? `<section class="card"><div class="head"><h2>Recent output</h2><span class="muted small">· last 40 lines from ${esc(d.outputPane)}</span></div>
-          <pre class="mono" tabindex="0" data-tail>${esc(d.output)}</pre></section>` : ''}
         ${t.prunable ? '' : `<section class="card pad stack"><div class="lbl">Actions</div>
           <div class="buttons">${target ? button('focus', 'Focus pane', { pane: target.id }) : ''}${button('tab', 'Open tab', { path: t.path })}${
             target ? button('split', 'Split pane', { pane: target.id }) : ''}${button('ask-start', 'Start agent…', { path: t.path })}</div>
@@ -304,7 +305,7 @@ function draw(id, html) {
   if (drawn[id] === html) return
   drawn[id] = html
   const box = $(id)
-  const active = box.contains(document.activeElement) && JSON.stringify({ ...document.activeElement.dataset, href: document.activeElement.getAttribute('href') })
+  const active = box.contains(document.activeElement) && !document.activeElement.closest('.terminal') && JSON.stringify({ ...document.activeElement.dataset, href: document.activeElement.getAttribute('href') })
   box.innerHTML = html
   if (active) {
     [...box.querySelectorAll('a,button,input,select')].find(e => JSON.stringify({ ...e.dataset, href: e.getAttribute('href') }) === active)?.focus()
@@ -332,7 +333,11 @@ function render() {
   }).join(''))
   if (document.activeElement !== $('q')) $('q').value = f.q ?? ''
   document.title = `${waiting ? `(${waiting}) ` : ''}herdr/ops · ${TITLES[view]}`
+  const restore = holdTerminal()
   draw('main', views[view](f))
+  const slot = $('main').querySelector('[data-terminal]')
+  showTerminal(slot, slot && state.panes.find(p => p.id === slot.dataset.terminal), input => act('type', input))
+  restore()
 }
 
 let toastTimer
@@ -346,7 +351,7 @@ async function act(name, body) {
   try {
     const r = await api(name, body)
     if (r.message) toast(r.message)
-    refresh()
+    if (name !== 'type') refresh()
     return r
   } catch (e) {
     toast(e.message, true)
@@ -396,7 +401,7 @@ const handlers = {
     const prompt = p.agent && !blocked
     openDialog(`<h2>Send text to ${esc(p.id)}</h2>
       <div>${p.agent ? `${esc(p.agent)} · ${badge(p.status)}` : 'shell'} · ${esc(agentName(p))}</div>
-      <pre class="mono" tabindex="0" data-tail>${esc(output)}</pre>
+      <pre class="mono term" tabindex="0" data-tail>${ansiToHtml(output)}</pre>
       <label>Text to send${prompt ? '<textarea name="text" rows="4" autofocus></textarea>' : '<input type="text" name="text" autocomplete="off" autofocus>'}</label>
       <label><input type="checkbox" name="enter" ${blocked ? '' : 'checked'}> Press Enter after the text</label>
       ${blocked ? '<p class="muted small" style="margin:0">Menus often act on a single key, and an extra Enter could approve the next question. Tick Enter only if the prompt needs it.</p>' : ''}

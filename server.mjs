@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { readFile, realpath } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { cleanupRows, deleteBranch, git, listPrs, pullRequest, scanRepo, shortRef, worktreeDetail } from './git.mjs'
 
 // The Mac app holds our stdin open. When it quits or crashes, stdin ends and so do we.
@@ -51,7 +52,7 @@ async function snapshot() {
 }
 setInterval(() => snapshot().catch(() => {}), 5000).unref()
 
-const readPane = (pane_id, source, lines) => herdr('pane.read', { pane_id, source, lines }).then(r => r.read.text, () => '')
+const readPane = (pane_id, source, lines, format = 'text') => herdr('pane.read', { pane_id, source, lines, format, strip_ansi: format === 'text' }).then(r => r.read.text, () => '')
 
 // ---- State ----
 
@@ -114,7 +115,10 @@ async function apiState() {
         const lines = (await readPane(p.pane_id, 'detection', 40)).split('\n').map(l => l.replace(/[│┃]/g, '').trim()).filter(Boolean)
         note = lines.findLast(l => l.includes('?')) ?? note
       }
+      const layout = snap.layouts.find(l => l.tab_id === p.tab_id)
+      const box = layout?.zoomed ? layout.area : layout?.panes.find(l => l.pane_id === p.pane_id)?.rect
       return {
+        cols: box?.width || 120, rows: p.scroll?.viewport_rows || 40,
         id: p.pane_id, agent: p.agent && (p.display_agent || p.agent), status: p.agent ? p.agent_status : null,
         dir: p.dir, root: p.tree?.root, path: p.tree?.path, branch: p.tree?.branch, note, since: seen?.at, exact: seen?.exact,
       }
@@ -141,14 +145,12 @@ async function findTree(dir) {
 }
 
 async function apiWorktree(dir) {
-  const { repo, tree, here } = await findTree(dir)
-  const pane = here.find(p => p.agent) ?? here[0]
-  const [detail, pr, output] = await Promise.all([
+  const { repo, tree } = await findTree(dir)
+  const [detail, pr] = await Promise.all([
     tree.prunable || !repo.base ? { commits: [], files: [] } : cached(`detail ${dir}`, 10_000, () => worktreeDetail(repo, tree)),
     tree.branch ? cached(`pr ${repo.root} ${tree.branch}`, 60_000, () => pullRequest(repo.root, tree.branch)) : null,
-    pane ? readPane(pane.pane_id, 'recent_unwrapped', 40) : '',
   ])
-  return { ...detail, pr, output: output.trimEnd(), outputPane: pane?.pane_id }
+  return { ...detail, pr }
 }
 
 // ---- Actions ----
@@ -198,6 +200,15 @@ const actions = {
     }
     return { message: `Sent to ${pane}` }
   },
+  async type({ pane, input }) {
+    for (const { text, key, paste } of input) {
+      if (key) await herdr('pane.send_keys', { pane_id: pane, keys: [key] })
+      // Herdr marks this as a paste when the app supports it. An escape inside could end that early and run the rest.
+      else if (paste) await herdr('pane.send_input', { pane_id: pane, text: paste.replaceAll('\x1b', '').replace(/\r?\n/g, '\r') })
+      else await herdr('pane.send_text', { pane_id: pane, text })
+    }
+    return {}
+  },
   async delete({ items, stale }) {
     const { panes, repos } = await readState({ fresh: true })
     const results = []
@@ -212,9 +223,32 @@ const actions = {
   },
 }
 
+// ---- Live terminal ----
+
+const watchers = new Set()
+process.on('exit', () => { for (const child of watchers) child.kill() })
+
+// "observe" is read only: it does not resize the pane or take it from your Herdr window.
+function watchPane(res, query) {
+  const pane = query.get('pane'), cols = Number(query.get('cols')), rows = Number(query.get('rows'))
+  const ok = n => Number.isInteger(n) && n > 0 && n <= 1000
+  if (!/^[\w:]+$/.test(pane) || !ok(cols) || !ok(rows)) throw new Error('Bad terminal request')
+  const child = spawn('herdr', ['terminal', 'session', 'observe', pane, '--cols', cols, '--rows', rows], { stdio: ['ignore', 'pipe', 'ignore'] })
+  watchers.add(child)
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' }).flushHeaders()
+  createInterface({ input: child.stdout }).on('line', line => res.write(`data: ${line}\n\n`))
+  child.on('error', () => res.end())
+  child.on('close', () => { watchers.delete(child); res.end() })
+  res.on('close', () => child.kill())
+}
+
 // ---- HTTP ----
 
-const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] }
+const files = {
+  '/': ['index.html', 'text/html'],
+  ...Object.fromEntries(['app.js', 'ansi.js', 'keys.js', 'terminal.js', 'xterm/xterm.mjs'].map(f => [`/${f}`, [f, 'text/javascript']])),
+  ...Object.fromEntries(['style.css', 'xterm/xterm.css'].map(f => [`/${f}`, [f, 'text/css']])),
+}
 
 async function readJson(req) {
   let body = ''
@@ -248,7 +282,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/state') return send(200, await apiState())
     if (url.pathname === '/api/cleanup') return send(200, await apiCleanup(Number(url.searchParams.get('stale')) || 30))
     if (url.pathname === '/api/worktree') return send(200, await apiWorktree(url.searchParams.get('path')))
-    if (url.pathname === '/api/output') return send(200, { output: (await readPane(url.searchParams.get('pane'), 'recent_unwrapped', 40)).trimEnd() })
+    if (url.pathname === '/api/terminal') return watchPane(res, url.searchParams)
+    if (url.pathname === '/api/output') return send(200, { output: (await readPane(url.searchParams.get('pane'), 'recent', 40, 'ansi')).trimEnd() })
     send(404, { error: 'Not found' })
   } catch (e) {
     send(500, { error: (e.stderr || e.message).trim() })
